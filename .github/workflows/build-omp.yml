@@ -35,7 +35,6 @@ jobs:
       CARGO_PROFILE_RELEASE_LTO: 'off'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
-      LIBZ_SYS_STATIC: '1'
     defaults:
       run:
         shell: bash
@@ -50,6 +49,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends musl-tools protobuf-compiler
+          echo "LIBZ_SYS_STATIC=1" >> "$GITHUB_ENV"
           echo "CC_${TARGET//-/_}=musl-gcc" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_$(echo "$TARGET" | tr 'a-z-' 'A-Z_')_LINKER=musl-gcc" >> "$GITHUB_ENV"
 
