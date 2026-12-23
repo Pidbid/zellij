@@ -1975,6 +1975,43 @@ fn kitty_diff_move_remove_free_retransmit() {
 }
 
 #[test]
+fn kitty_scaled_variant_replacement_retires_previous_host_placement() {
+    let parts = create_test_kitty_parts();
+    let internal = store_test_kitty_image(&parts.0, 30, 40);
+    let original = kitty_chunk(internal, 1, 0, 0);
+    let unaffected = kitty_chunk(internal, 2, 10, 0);
+    run_kitty_frame(&parts, vec![original, unaffected], None);
+
+    let key = ScaledImageKey {
+        source: PixelRect {
+            x: 0,
+            y: 0,
+            width: 30,
+            height: 40,
+        },
+        size: (30, 20),
+    };
+    parts
+        .0
+        .borrow_mut()
+        .add_scaled_variant(internal, key, vec![255; 30 * 20 * 4]);
+    let mut cropped = original;
+    cropped.scaled_image = Some(key);
+    cropped.source_px_height = 20;
+    let replacement = run_kitty_frame(&parts, vec![cropped, unaffected], None);
+
+    let retire = replacement
+        .find("\u{1b}_Ga=d,q=2,d=i,i=2000000000,p=1\u{1b}\\")
+        .expect("previous host placement is retired");
+    let place = replacement
+        .find("\u{1b}_Ga=p,q=2,i=2000000001,p=1,")
+        .expect("replacement is placed under the new image ID");
+    assert!(retire < place, "retirement must precede the new placement");
+    assert_eq!(replacement.matches("\u{1b}_Ga=d,").count(), 1);
+    assert!(!replacement.contains("d=I"));
+}
+
+#[test]
 fn kitty_placements_of_pane_dropped_from_visible_set_are_deleted() {
     let parts = create_test_kitty_parts();
     let internal = store_test_kitty_image(&parts.0, 30, 40);
