@@ -143,7 +143,7 @@ impl KittyKeyboardParser {
     pub fn advance(&mut self, byte: u8) -> bool {
         // returns false if we failed parsing
         match (&self.state, byte) {
-            (KittyKeysParsingState::Ground, 0x1b | 0x5b) => {
+            (KittyKeysParsingState::Ground, 0x1b) => {
                 self.state = KittyKeysParsingState::ReceivedEscapeCharacter;
             },
             (KittyKeysParsingState::ReceivedEscapeCharacter, 91) => {
@@ -196,6 +196,18 @@ fn parse_for_test(bytes: &[u8]) -> Option<KeyWithModifier> {
         KittyParseOutcome::Complete(k) => Some(k),
         KittyParseOutcome::Incomplete | KittyParseOutcome::NoMatch => None,
     }
+}
+
+#[test]
+fn typed_bracket_does_not_swallow_the_next_kitty_shortcut() {
+    use zellij_utils::data::BareKey;
+    let mut parser = KittyKeyboardParser::new();
+    assert!(matches!(parser.feed(b"["), KittyParseOutcome::NoMatch));
+    assert!(matches!(
+        parser.feed(b"\x1b[117;5u"),
+        KittyParseOutcome::Complete(key)
+            if key == KeyWithModifier::new(BareKey::Char('u')).with_ctrl_modifier()
+    ));
 }
 
 #[test]
