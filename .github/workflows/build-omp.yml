@@ -73,7 +73,7 @@ jobs:
               exit 1
             fi
           else
-            lipo -verify_arch arm64 "$bin"
+            lipo "$bin" -verify_arch arm64
           fi
           "$bin" --version
           "$bin" setup --dump-config > "$RUNNER_TEMP/config.kdl"
