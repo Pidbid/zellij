@@ -1879,8 +1879,14 @@ impl Grid {
         }
         self.invalidate_scroll_offset();
         if self.alternate_screen_state.is_some() {
-            // in alternate screen we do nothing but log the new size, the program in the terminal
-            // is in control now...
+            // The application repaints only the new viewport. Pixels outside it
+            // must not keep a cleared raster alive or reappear on the next grow.
+            if new_rows < self.height {
+                self.erase_sixel_cells(0, new_rows, self.width, self.height - new_rows);
+            }
+            if new_columns < self.width {
+                self.erase_sixel_cells(new_columns, 0, self.width - new_columns, new_rows);
+            }
             self.height = new_rows;
             self.width = new_columns;
             self.set_scroll_region_to_viewport_size();
@@ -2228,7 +2234,7 @@ impl Grid {
         );
         let changed_rects = self
             .output_buffer
-            .changed_rects_in_viewport(self.viewport.len());
+            .changed_rects_in_viewport(self.viewport.len().min(self.height));
         if let Some(image_ids_to_reap) = self.sixel_grid.drain_image_ids_to_reap() {
             self.sixel_grid.reap_images(image_ids_to_reap);
         }
@@ -2748,6 +2754,27 @@ impl Grid {
     pub fn move_cursor_to_beginning_of_line(&mut self) {
         self.cursor.x = 0;
     }
+    // Text writes and CSI erases must invalidate the same pixels. Otherwise a later
+    // full viewport render replays the old raster over the newly blank cells.
+    fn erase_sixel_cells(&mut self, x: usize, y: usize, cols: usize, rows: usize) {
+        if cols == 0 || rows == 0 || !self.sixel_grid.has_images() {
+            return;
+        }
+        let Some(cell) = *self.character_cell_size.borrow() else {
+            return;
+        };
+        let rect = PixelRect::new(
+            x * cell.width,
+            (self.lines_above.len() + y) * cell.height,
+            rows * cell.height,
+            cols * cell.width,
+        );
+        if let Some(cuts) = self.sixel_grid.cut_off_rect_from_images(rect) {
+            for (id, cut) in cuts {
+                self.sixel_grid.remove_pixels_from_image(id, cut);
+            }
+        }
+    }
     pub fn add_character_at_cursor_position(
         &mut self,
         terminal_character: TerminalCharacter,
@@ -2755,6 +2782,7 @@ impl Grid {
     ) {
         // this function assumes the current line has enough room for terminal_character (that its
         // width has been checked beforehand)
+        self.erase_sixel_cells(self.cursor.x, self.cursor.y, terminal_character.width(), 1);
         match self.viewport.get_mut(self.cursor.y) {
             Some(row) => {
                 if self.insert_mode || should_insert_character {
@@ -2764,32 +2792,6 @@ impl Grid {
                     }
                 } else {
                     row.add_character_at(terminal_character, self.cursor.x);
-                }
-                if let Some(character_cell_size) = self
-                    .sixel_grid
-                    .has_images()
-                    .then(|| *self.character_cell_size.borrow())
-                    .flatten()
-                {
-                    let scrollback_size_in_pixels =
-                        self.lines_above.len() * character_cell_size.height;
-                    let absolute_x_in_pixels = self.cursor.x * character_cell_size.width;
-                    let absolute_y_in_pixels =
-                        scrollback_size_in_pixels + (self.cursor.y * character_cell_size.height);
-                    let rect_to_cut_out = PixelRect {
-                        x: absolute_x_in_pixels,
-                        y: absolute_y_in_pixels as isize,
-                        width: character_cell_size.width,
-                        height: character_cell_size.height,
-                    };
-                    if let Some(images_to_cut_out) =
-                        self.sixel_grid.cut_off_rect_from_images(rect_to_cut_out)
-                    {
-                        for (image_id, rect_in_image_to_cut_out) in images_to_cut_out {
-                            self.sixel_grid
-                                .remove_pixels_from_image(image_id, rect_in_image_to_cut_out);
-                        }
-                    }
                 }
                 self.output_buffer.update_line(self.cursor.y);
             },
@@ -2905,6 +2907,7 @@ impl Grid {
                         row.truncate(pane_width);
                     }
                     self.cursor.x = start + new_width;
+                    self.erase_sixel_cells(start + old_width, self.cursor.y, new_width - old_width, 1);
                 } else if auto_wrap {
                     let mut moved = row.columns[index].clone();
                     moved.set_width(new_width as u8);
@@ -2959,18 +2962,27 @@ impl Grid {
         self.cursor.x += count_to_move;
     }
     pub fn replace_characters_in_line_after_cursor(&mut self, replace_with: TerminalCharacter) {
+        self.erase_sixel_cells(
+            self.cursor.x,
+            self.cursor.y,
+            self.width.saturating_sub(self.cursor.x),
+            1,
+        );
         if let Some(row) = self.viewport.get_mut(self.cursor.y) {
             row.replace_and_pad_end(self.cursor.x, self.width, replace_with);
         }
         self.output_buffer.update_line(self.cursor.y);
     }
     pub fn replace_characters_in_line_before_cursor(&mut self, replace_with: TerminalCharacter) {
+        self.erase_sixel_cells(0, self.cursor.y, (self.cursor.x + 1).min(self.width), 1);
         if let Some(row) = self.viewport.get_mut(self.cursor.y) {
             row.replace_and_pad_beginning(self.cursor.x, replace_with);
         }
         self.output_buffer.update_line(self.cursor.y);
     }
     pub fn clear_all_after_cursor(&mut self, replace_with: TerminalCharacter) {
+        let next_row = self.cursor.y + 1;
+        self.erase_sixel_cells(0, next_row, self.width, self.height.saturating_sub(next_row));
         if let Some(cursor_row) = self.viewport.get_mut(self.cursor.y) {
             cursor_row.truncate(self.cursor.x);
             let replace_with_columns = vec![replace_with.clone(); self.width];
@@ -2982,6 +2994,7 @@ impl Grid {
         }
     }
     pub fn clear_all_before_cursor(&mut self, replace_with: TerminalCharacter) {
+        self.erase_sixel_cells(0, 0, self.width, self.cursor.y);
         if self.viewport.get(self.cursor.y).is_some() {
             let replace_with_columns = vec![replace_with.clone(); self.width];
             self.replace_characters_in_line_before_cursor(replace_with);
@@ -2992,6 +3005,7 @@ impl Grid {
         }
     }
     pub fn clear_cursor_line(&mut self) {
+        self.erase_sixel_cells(0, self.cursor.y, self.width, 1);
         if let Some(viewport_line) = self.viewport.get_mut(self.cursor.y) {
             viewport_line.replace_columns(Vec::new());
             self.output_buffer.update_line(self.cursor.y);
@@ -3215,6 +3229,12 @@ impl Grid {
         let mut empty_character = EMPTY_TERMINAL_CHARACTER;
         empty_character.styles = empty_char_style;
         let pad_until = std::cmp::min(self.width, self.cursor.x + count);
+        self.erase_sixel_cells(
+            self.cursor.x,
+            self.cursor.y,
+            pad_until.saturating_sub(self.cursor.x),
+            1,
+        );
         self.pad_current_line_until(pad_until, empty_character.clone());
         if let Some(current_row) = self.viewport.get_mut(self.cursor.y) {
             for i in 0..count {

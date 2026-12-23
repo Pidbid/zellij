@@ -3418,6 +3418,69 @@ pub fn sixel_images_are_reaped_when_scrolled_off() {
 }
 
 #[test]
+fn sixel_erase_then_move_does_not_replay_previous_rows() {
+    let (mut grid, _) = new_kitty_grid(10, 25);
+    let mut parser = vt_parser::Parser::new();
+    let raster = b"\x1bP9;1q\"1;1;30;36#1;2;100;0;0#1!30~-!30~-!30~-!30~-!30~-!30~\x1b\\";
+    parser.feed(&mut grid, b"\x1b[3;4H");
+    parser.feed(&mut grid, raster);
+    assert_eq!(grid.read_changes(0, 0).1.len(), 1);
+    parser.feed(&mut grid, b"\x1b[3;1H\x1b[2K\x1b[4;1H\x1b[2K\x1b[4;4H");
+    parser.feed(&mut grid, raster);
+    let (_, chunks, _) = grid.read_changes(0, 0);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].cell_y, 3);
+    assert_eq!(grid.sixel_grid.sixel_image_store.borrow().image_count(), 1);
+}
+
+#[test]
+fn sixel_alternate_screen_shrink_cannot_replay_pixels_outside_the_grid() {
+    let (mut grid, _) = new_kitty_grid(10, 25);
+    let mut parser = vt_parser::Parser::new();
+    parser.feed(&mut grid, b"\x1b[?1049h\x1b[3;4H");
+    parser.feed(&mut grid, b"\x1bP9;1q\"1;1;30;36#1;2;100;0;0#1!30~-!30~-!30~-!30~-!30~-!30~\x1b\\");
+    grid.read_changes(0, 0);
+    grid.change_size(3, 5);
+    let (_, chunks, _) = grid.read_changes(0, 0);
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0].sixel_image_pixel_height, 20);
+    assert_eq!(chunks[0].sixel_image_pixel_width, 20);
+    parser.feed(&mut grid, b"\x1b[3;1H\x1b[2K");
+    grid.change_size(10, 25);
+    assert!(grid.read_changes(0, 0).1.is_empty());
+}
+
+#[test]
+fn sixel_partial_erase_keeps_only_untouched_columns() {
+    for (erase, cleared) in [
+        ("\x1b[K", 10..30),
+        ("\x1b[1K", 0..20),
+        ("\x1b[X", 10..20),
+        ("界", 10..30),
+    ] {
+        let (mut grid, _) = new_kitty_grid(10, 25);
+        let mut parser = vt_parser::Parser::new();
+        parser.feed(&mut grid, b"\x1b[3;4H\x1bP9;1q\"1;1;30;6#1;2;100;0;0#1!30~\x1b\\");
+        grid.read_changes(0, 0);
+        parser.feed(&mut grid, format!("\x1b[3;5H{}", erase).as_bytes());
+        grid.read_changes(0, 0);
+        let (id, _) = grid.sixel_grid.image_coordinates().next().unwrap();
+        let encoded = grid
+            .sixel_grid
+            .sixel_image_store
+            .borrow_mut()
+            .serialize_image(id, 0, 0, 30, 6)
+            .unwrap();
+        let image = sixel_image::SixelImage::new(encoded.as_bytes()).unwrap();
+        for row in &image.pixels {
+            for (x, pixel) in row.iter().enumerate() {
+                assert_eq!(pixel.on, !cleared.contains(&x), "{erase:?} at {x}");
+            }
+        }
+    }
+}
+
+#[test]
 fn sixel_replacement_reaps_covered_images_without_reusing_live_ids() {
     let (mut grid, _) = new_kitty_grid(10, 25);
     let mut parser = vt_parser::Parser::new();
